@@ -149,6 +149,61 @@ def test_agent_run_streaming(instrument, span_exporter, reader):
 
 
 @pytest.mark.vcr
+@pytest.mark.default_cassette("test_agent_run_streaming.yaml")
+def test_agent_run_streaming_set_on_agent(instrument, span_exporter, reader):
+    """Test that Agent(stream=True) is traced like agent.run(stream=True)."""
+    agent = Agent(
+        name="StreamAgent",
+        model=OpenAIChat(id="gpt-4o-mini"),
+        description="A streaming test agent",
+        stream=True,
+    )
+
+    stream = agent.run("What is 10 + 5?")
+    events = [next(stream)]
+    assert span_exporter.get_finished_spans() == ()
+
+    events.extend(stream)
+    assert "15" in "".join(event.content for event in events if event.content is not None)
+    assert [span.name for span in span_exporter.get_finished_spans()] == ["StreamAgent.agent"]
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_agent_arun_streaming.yaml")
+@pytest.mark.asyncio
+async def test_agent_arun_streaming_set_on_agent(instrument, span_exporter, reader):
+    """Test that agent.arun() of an Agent(stream=True) still returns an async iterator."""
+    agent = Agent(
+        name="AsyncStreamAgent",
+        model=OpenAIChat(id="gpt-4o-mini"),
+        description="An async streaming test agent",
+        stream=True,
+    )
+
+    events = [event async for event in agent.arun("What is 10 + 5?")]
+
+    assert "15" in "".join(event.content for event in events if event.content is not None)
+    assert [span.name for span in span_exporter.get_finished_spans()] == ["AsyncStreamAgent.agent"]
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_agent_run_basic.yaml")
+def test_agent_run_stream_argument_wins_over_agent(instrument, span_exporter, reader):
+    """Test that run(stream=False) is not treated as a stream when Agent(stream=True) is set."""
+    agent = Agent(
+        name="TestAgent",
+        model=OpenAIChat(id="gpt-4o-mini"),
+        description="A simple test agent",
+        stream=True,
+    )
+
+    result = agent.run("What is 2 + 2?", stream=False)
+
+    (agent_span,) = span_exporter.get_finished_spans()
+    assert agent_span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == result.content
+
+
+@pytest.mark.vcr
 def test_agent_run_streaming_with_tools(instrument, span_exporter, reader):
     """Test agent.run() with streaming and tool usage."""
 

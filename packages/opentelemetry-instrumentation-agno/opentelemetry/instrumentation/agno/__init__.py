@@ -137,6 +137,14 @@ class AgnoInstrumentor(BaseInstrumentor):
             pass
 
 
+def _is_streaming(agent, kwargs):
+    """Tell if this run streams, resolved like agno does: the argument of the call, then Agent(stream=...)."""
+    stream = kwargs.get("stream")
+    if stream is None:
+        stream = getattr(agent, "stream", None)
+    return bool(stream)
+
+
 class _AgentRunWrapper:
     """Wrapper for Agent.run() method to capture synchronous agent execution."""
 
@@ -154,7 +162,7 @@ class _AgentRunWrapper:
         ) or context_api.get_value("suppress_agno_instrumentation"):
             return wrapped(*args, **kwargs)
 
-        is_streaming = kwargs.get("stream", False)
+        is_streaming = _is_streaming(instance, kwargs)
 
         if is_streaming:
             span_name = f"{getattr(instance, 'name', 'unknown')}.agent"
@@ -303,7 +311,7 @@ class _AgentARunWrapper:
         ) or context_api.get_value("suppress_agno_instrumentation"):
             return wrapped(*args, **kwargs)
 
-        is_streaming = kwargs.get("stream", False)
+        is_streaming = _is_streaming(instance, kwargs)
 
         if is_streaming:
             span_name = f"{getattr(instance, 'name', 'unknown')}.agent"
