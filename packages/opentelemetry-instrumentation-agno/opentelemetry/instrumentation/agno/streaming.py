@@ -13,6 +13,49 @@ from wrapt import ObjectProxy
 logger = logging.getLogger(__name__)
 
 
+def _set_run_attributes(span, instance, events):
+    """Set the run id, output and token usage of a streamed run from the events that were read.
+
+    agno streams the answer as RunContent deltas. The complete answer and the metrics only come with
+    the RunCompleted event (stream_events=True) or the RunOutput object (yield_run_output=True).
+    """
+    # An agent used as a tool streams its own events through the same stream
+    agent_id = getattr(instance, "id", None)
+    events = [event for event in events if getattr(event, "agent_id", None) == agent_id]
+
+    run_id = next((event.run_id for event in events if getattr(event, "run_id", None)), None)
+    if run_id is not None:
+        span.set_attribute("agno.run.id", run_id)
+
+    final = next((event for event in reversed(events) if hasattr(event, "metrics")), None)
+
+    if should_send_prompts():
+        output = getattr(final, "content", None)
+        if output is None:
+            contents = [
+                event.content
+                for event in events
+                if getattr(event, "event", None) == "RunContent" and event.content is not None
+            ]
+            if contents and all(isinstance(content, str) for content in contents):
+                output = "".join(contents)
+            elif contents:
+                # Structured output comes as a whole object, not as deltas
+                output = contents[-1]
+        if output is not None:
+            span.set_attribute(SpanAttributes.TRACELOOP_ENTITY_OUTPUT, str(output))
+
+    metrics = getattr(final, "metrics", None)
+    for attribute, name in (
+        (GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS, "input_tokens"),
+        (GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS, "output_tokens"),
+        (SpanAttributes.LLM_USAGE_TOTAL_TOKENS, "total_tokens"),
+    ):
+        value = getattr(metrics, name, None)
+        if value is not None:
+            span.set_attribute(attribute, value)
+
+
 class AgnoAsyncStream(ObjectProxy):
     """Wrapper for Agno async streaming responses that handles instrumentation"""
 
@@ -33,7 +76,6 @@ class AgnoAsyncStream(ObjectProxy):
         self._self_duration_histogram = duration_histogram
         self._self_token_histogram = token_histogram
         self._self_events = []
-        self._self_final_result = None
         self._self_instrumentation_completed = False
 
     async def __aiter__(self):
@@ -72,10 +114,6 @@ class AgnoAsyncStream(ObjectProxy):
             raise
 
         self._self_events.append(event)
-
-        if hasattr(event, "event") and event.event == "run_response":
-            self._self_final_result = event
-
         return event
 
     def _fail(self, e):
@@ -95,32 +133,7 @@ class AgnoAsyncStream(ObjectProxy):
         try:
             duration = time.time() - self._self_start_time
 
-            if self._self_final_result:
-                result = self._self_final_result
-                if hasattr(result, "content") and should_send_prompts():
-                    self._self_span.set_attribute(
-                        SpanAttributes.TRACELOOP_ENTITY_OUTPUT, str(result.content)
-                    )
-
-                if hasattr(result, "run_id"):
-                    self._self_span.set_attribute("agno.run.id", result.run_id)
-
-                if hasattr(result, "metrics"):
-                    metrics = result.metrics
-                    if hasattr(metrics, "input_tokens"):
-                        self._self_span.set_attribute(
-                            GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS,
-                            metrics.input_tokens,
-                        )
-                    if hasattr(metrics, "output_tokens"):
-                        self._self_span.set_attribute(
-                            GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS,
-                            metrics.output_tokens,
-                        )
-                    if hasattr(metrics, "total_tokens"):
-                        self._self_span.set_attribute(
-                            SpanAttributes.LLM_USAGE_TOTAL_TOKENS, metrics.total_tokens
-                        )
+            _set_run_attributes(self._self_span, self._self_instance, self._self_events)
 
             if finished:
                 self._self_span.set_status(Status(StatusCode.OK))
@@ -162,7 +175,6 @@ class AgnoStream(ObjectProxy):
         self._self_duration_histogram = duration_histogram
         self._self_token_histogram = token_histogram
         self._self_events = []
-        self._self_final_result = None
         self._self_instrumentation_completed = False
 
     def __iter__(self):
@@ -201,10 +213,6 @@ class AgnoStream(ObjectProxy):
             raise
 
         self._self_events.append(event)
-
-        if hasattr(event, "event") and event.event == "run_response":
-            self._self_final_result = event
-
         return event
 
     def _fail(self, e):
@@ -224,32 +232,7 @@ class AgnoStream(ObjectProxy):
         try:
             duration = time.time() - self._self_start_time
 
-            if self._self_final_result:
-                result = self._self_final_result
-                if hasattr(result, "content") and should_send_prompts():
-                    self._self_span.set_attribute(
-                        SpanAttributes.TRACELOOP_ENTITY_OUTPUT, str(result.content)
-                    )
-
-                if hasattr(result, "run_id"):
-                    self._self_span.set_attribute("agno.run.id", result.run_id)
-
-                if hasattr(result, "metrics"):
-                    metrics = result.metrics
-                    if hasattr(metrics, "input_tokens"):
-                        self._self_span.set_attribute(
-                            GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS,
-                            metrics.input_tokens,
-                        )
-                    if hasattr(metrics, "output_tokens"):
-                        self._self_span.set_attribute(
-                            GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS,
-                            metrics.output_tokens,
-                        )
-                    if hasattr(metrics, "total_tokens"):
-                        self._self_span.set_attribute(
-                            SpanAttributes.LLM_USAGE_TOTAL_TOKENS, metrics.total_tokens
-                        )
+            _set_run_attributes(self._self_span, self._self_instance, self._self_events)
 
             if finished:
                 self._self_span.set_status(Status(StatusCode.OK))

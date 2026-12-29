@@ -147,6 +147,11 @@ def test_agent_run_streaming(instrument, span_exporter, reader):
     prompt_content = agent_span.attributes.get(SpanAttributes.TRACELOOP_ENTITY_INPUT)
     assert "10 + 5" in prompt_content
 
+    output = "".join(event.content for event in events if event.content is not None)
+    assert "15" in output
+    assert agent_span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == output
+    assert agent_span.attributes["agno.run.id"] == events[0].run_id
+
 
 @pytest.mark.vcr
 def test_agent_run_streaming_with_tools(instrument, span_exporter, reader):
@@ -212,6 +217,11 @@ async def test_agent_arun_streaming(instrument, span_exporter, reader):
     prompt_content = agent_span.attributes.get(SpanAttributes.TRACELOOP_ENTITY_INPUT)
     assert "10 + 5" in prompt_content
 
+    output = "".join(event.content for event in events if event.content is not None)
+    assert "15" in output
+    assert agent_span.attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == output
+    assert agent_span.attributes["agno.run.id"] == events[0].run_id
+
 
 @pytest.mark.vcr
 @pytest.mark.asyncio
@@ -248,3 +258,46 @@ async def test_agent_arun_streaming_with_tools(instrument, span_exporter, reader
         assert tool_span.attributes.get(SpanAttributes.TRACELOOP_ENTITY_NAME) == "multiply"
         assert tool_span.attributes.get(GenAIAttributes.GEN_AI_TOOL_NAME) == "multiply"
         assert tool_span.attributes.get(GenAIAttributes.GEN_AI_SYSTEM) == "agno"
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_agent_run_streaming.yaml")
+def test_agent_run_streaming_events_tokens(instrument, span_exporter, reader):
+    """Test that agent.run() with stream_events=True records the token usage of the run."""
+    agent = Agent(
+        name="StreamAgent",
+        model=OpenAIChat(id="gpt-4o-mini"),
+        description="A streaming test agent",
+    )
+
+    events = list(agent.run("What is 10 + 5?", stream=True, stream_events=True))
+
+    completed = next(event for event in events if event.event == "RunCompleted")
+    attributes = span_exporter.get_finished_spans()[-1].attributes
+    assert completed.metrics.input_tokens > 0
+    assert attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == completed.metrics.input_tokens
+    assert attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == completed.metrics.output_tokens
+    assert attributes[SpanAttributes.LLM_USAGE_TOTAL_TOKENS] == completed.metrics.total_tokens
+    assert attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == completed.content
+
+
+@pytest.mark.vcr
+@pytest.mark.default_cassette("test_agent_arun_streaming.yaml")
+@pytest.mark.asyncio
+async def test_agent_arun_streaming_events_tokens(instrument, span_exporter, reader):
+    """Test that agent.arun() with stream_events=True records the token usage of the run."""
+    agent = Agent(
+        name="AsyncStreamAgent",
+        model=OpenAIChat(id="gpt-4o-mini"),
+        description="An async streaming test agent",
+    )
+
+    events = [event async for event in agent.arun("What is 10 + 5?", stream=True, stream_events=True)]
+
+    completed = next(event for event in events if event.event == "RunCompleted")
+    attributes = span_exporter.get_finished_spans()[-1].attributes
+    assert completed.metrics.input_tokens > 0
+    assert attributes[GenAIAttributes.GEN_AI_USAGE_INPUT_TOKENS] == completed.metrics.input_tokens
+    assert attributes[GenAIAttributes.GEN_AI_USAGE_OUTPUT_TOKENS] == completed.metrics.output_tokens
+    assert attributes[SpanAttributes.LLM_USAGE_TOTAL_TOKENS] == completed.metrics.total_tokens
+    assert attributes[SpanAttributes.TRACELOOP_ENTITY_OUTPUT] == completed.content
