@@ -420,6 +420,21 @@ def _set_response_attributes(span, request_type, response_dict):
                 GenAIAttributes.GEN_AI_USAGE_CACHE_READ_INPUT_TOKENS,
                 cached_tokens,
             )
+        # Anthropic and Bedrock report cache writes on the usage itself
+        cache_creation_tokens = usage.get("cache_creation_input_tokens")
+        if cache_creation_tokens is None:
+            cache_creation_tokens = prompt_tokens_details.get("cache_creation_tokens")
+        _set_span_attribute(
+            span,
+            GenAIAttributes.GEN_AI_USAGE_CACHE_CREATION_INPUT_TOKENS,
+            cache_creation_tokens,
+        )
+        completion_tokens_details = _model_as_dict(usage.get("completion_tokens_details"))
+        _set_span_attribute(
+            span,
+            SpanAttributes.GEN_AI_USAGE_REASONING_TOKENS,
+            completion_tokens_details.get("reasoning_tokens"),
+        )
 
     if request_type == LLMRequestTypeValues.EMBEDDING:
         return
