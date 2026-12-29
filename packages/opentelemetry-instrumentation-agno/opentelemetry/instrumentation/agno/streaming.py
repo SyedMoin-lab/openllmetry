@@ -1,7 +1,7 @@
 import logging
 import time
 
-from opentelemetry.instrumentation.agno.utils import should_send_prompts
+from opentelemetry.instrumentation.agno.utils import should_send_prompts, use_agent_span
 from opentelemetry.metrics import Histogram
 from opentelemetry.semconv._incubating.attributes import (
     gen_ai_attributes as GenAIAttributes,
@@ -62,7 +62,8 @@ class AgnoAsyncStream(ObjectProxy):
 
     async def __anext__(self):
         try:
-            event = await self.__wrapped__.__anext__()
+            with use_agent_span(self._self_span):
+                event = await self.__wrapped__.__anext__()
         except StopAsyncIteration:
             if not self._self_instrumentation_completed:
                 self._complete_instrumentation()
@@ -191,7 +192,8 @@ class AgnoStream(ObjectProxy):
 
     def __next__(self):
         try:
-            event = self.__wrapped__.__next__()
+            with use_agent_span(self._self_span):
+                event = self.__wrapped__.__next__()
         except StopIteration:
             if not self._self_instrumentation_completed:
                 self._complete_instrumentation()

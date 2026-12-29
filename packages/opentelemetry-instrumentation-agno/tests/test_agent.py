@@ -178,6 +178,9 @@ def test_agent_run_streaming_with_tools(instrument, span_exporter, reader):
     assert agent_span.attributes.get(GenAIAttributes.GEN_AI_AGENT_NAME) == "SyncStreamToolAgent"
 
     tool_spans = [s for s in spans if s.name == "multiply.tool"]
+    assert len(tool_spans) == 1
+    assert tool_spans[0].parent is not None
+    assert tool_spans[0].context.trace_id == agent_span.context.trace_id
     for tool_span in tool_spans:
         assert tool_span.attributes.get(SpanAttributes.TRACELOOP_ENTITY_NAME) == "multiply"
         assert tool_span.attributes.get(GenAIAttributes.GEN_AI_TOOL_NAME) == "multiply"
@@ -244,6 +247,9 @@ async def test_agent_arun_streaming_with_tools(instrument, span_exporter, reader
     assert agent_span.attributes.get(GenAIAttributes.GEN_AI_AGENT_NAME) == "StreamToolAgent"
 
     tool_spans = [s for s in spans if s.name == "multiply.tool"]
+    assert len(tool_spans) == 1
+    assert tool_spans[0].parent is not None
+    assert tool_spans[0].context.trace_id == agent_span.context.trace_id
     for tool_span in tool_spans:
         assert tool_span.attributes.get(SpanAttributes.TRACELOOP_ENTITY_NAME) == "multiply"
         assert tool_span.attributes.get(GenAIAttributes.GEN_AI_TOOL_NAME) == "multiply"

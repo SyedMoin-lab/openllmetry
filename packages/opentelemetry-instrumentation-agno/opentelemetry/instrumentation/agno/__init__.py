@@ -14,6 +14,7 @@ from opentelemetry.instrumentation.agno.streaming import AgnoAsyncStream, AgnoSt
 from opentelemetry.instrumentation.agno.utils import (
     dont_throw,
     should_send_prompts,
+    use_agent_span,
 )
 from opentelemetry.instrumentation.agno.version import __version__
 from opentelemetry.instrumentation.instrumentor import BaseInstrumentor
@@ -190,7 +191,8 @@ class _AgentRunWrapper:
 
                 start_time = time.time()
 
-                response = wrapped(*args, **kwargs)
+                with use_agent_span(span):
+                    response = wrapped(*args, **kwargs)
 
                 return AgnoStream(
                     span,
@@ -339,7 +341,8 @@ class _AgentARunWrapper:
 
                 start_time = time.time()
 
-                response = wrapped(*args, **kwargs)
+                with use_agent_span(span):
+                    response = wrapped(*args, **kwargs)
 
                 return AgnoAsyncStream(
                     span,
