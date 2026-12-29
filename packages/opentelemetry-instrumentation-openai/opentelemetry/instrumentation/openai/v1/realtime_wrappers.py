@@ -372,12 +372,10 @@ class RealtimeConnectionWrapper:
         """Return async iterator for events."""
         return RealtimeEventIterator(self._connection, self._state, self._processor)
 
-    async def close(self):
+    async def close(self, **kwargs):
         """Close the connection and end the session span."""
-        if not self._closed:
-            self._closed = True
-            self._end_session_span()
-        return await self._connection.close()
+        self._mark_closed()
+        return await self._connection.close(**kwargs)
 
     async def __aenter__(self):
         """Async context manager entry."""
@@ -394,6 +392,12 @@ class RealtimeConnectionWrapper:
             return await self._connection.__aexit__(exc_type, exc_val, exc_tb)
         await self._connection.close()
         return False
+
+    def _mark_closed(self):
+        """End the session span the first time the connection is closed."""
+        if not self._closed:
+            self._closed = True
+            self._end_session_span()
 
     @dont_throw
     def _process_outgoing_event(self, event):
@@ -486,6 +490,70 @@ class RealtimeEventIterator:
             self._processor.process_event(event)
 
 
+class SyncRealtimeConnectionWrapper(RealtimeConnectionWrapper):
+    """Sync twin of RealtimeConnectionWrapper."""
+
+    @property
+    def session(self):
+        """Return a wrapped session object."""
+        return SyncRealtimeSessionWrapper(self._connection.session, self._state)
+
+    @property
+    def conversation(self):
+        """Return a wrapped conversation object."""
+        return SyncRealtimeConversationWrapper(self._connection.conversation, self._state)
+
+    @property
+    def response(self):
+        """Return a wrapped response object."""
+        return SyncRealtimeResponseWrapper(
+            self._connection.response, self._state, self._processor
+        )
+
+    def recv(self):
+        """Receive and process an event."""
+        event = self._connection.recv()
+        self._processor.process_event(event)
+        return event
+
+    def send(self, event):
+        """Send an event, tracking response.create."""
+        self._process_outgoing_event(event)
+        return self._connection.send(event)
+
+    def __iter__(self):
+        """Return iterator for events."""
+        return SyncRealtimeEventIterator(self._connection, self._state, self._processor)
+
+    def close(self, **kwargs):
+        """Close the connection and end the session span."""
+        self._mark_closed()
+        return self._connection.close(**kwargs)
+
+
+class SyncRealtimeEventIterator(RealtimeEventIterator):
+    """Sync twin of RealtimeEventIterator."""
+
+    def __init__(
+        self,
+        connection,
+        state: RealtimeSessionState,
+        processor: RealtimeEventProcessor,
+    ):
+        self._connection = connection
+        self._state = state
+        self._processor = processor
+        self._iterator = iter(connection)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        event = next(self._iterator)
+        self._process_event(event)
+        return event
+
+
 class RealtimeSessionWrapper:
     """Wrapper for connection.session to track session updates."""
 
@@ -499,8 +567,12 @@ class RealtimeSessionWrapper:
     async def update(self, **kwargs):
         """Wrap session.update to track configuration changes."""
         result = await self._session.update(**kwargs)
+        self._track_update(kwargs)
+        return result
 
-        # Track session config updates
+    @dont_throw
+    def _track_update(self, kwargs):
+        """Track session config updates."""
         if "session" in kwargs:
             session_config = kwargs["session"]
             if isinstance(session_config, dict):
@@ -523,8 +595,6 @@ class RealtimeSessionWrapper:
                             GenAIAttributes.GEN_AI_SYSTEM_INSTRUCTIONS,
                             instructions_parts,
                         )
-
-        return result
 
 
 class RealtimeConversationWrapper:
@@ -556,8 +626,12 @@ class RealtimeConversationItemWrapper:
     async def create(self, **kwargs):
         """Wrap item.create to track user input."""
         result = await self._item.create(**kwargs)
+        self._track_input(kwargs)
+        return result
 
-        # Track input for the span
+    @dont_throw
+    def _track_input(self, kwargs):
+        """Track input for the response span."""
         if "item" in kwargs:
             item = kwargs["item"]
             if isinstance(item, dict):
@@ -566,8 +640,6 @@ class RealtimeConversationItemWrapper:
                     if isinstance(block, dict):
                         if block.get("type") == "input_text":
                             self._state.input_text = block.get("text", "")
-
-        return result
 
 
 class RealtimeResponseWrapper:
@@ -593,11 +665,15 @@ class RealtimeResponseWrapper:
 
         return await self._response.create(**kwargs)
 
-    async def cancel(self):
+    async def cancel(self, **kwargs):
         """Wrap response.cancel to handle span cleanup."""
-        result = await self._response.cancel()
+        result = await self._response.cancel(**kwargs)
+        self._end_cancelled_response()
+        return result
 
-        # End the response span with cancellation status
+    @dont_throw
+    def _end_cancelled_response(self):
+        """End the response span with cancellation status."""
         if self._state.response_span and self._state.response_span.is_recording():
             self._state.response_span.set_status(
                 Status(StatusCode.OK, "Response cancelled")
@@ -606,6 +682,50 @@ class RealtimeResponseWrapper:
             self._state.response_span.end()
             self._processor.reset_response_state()
 
+
+class SyncRealtimeSessionWrapper(RealtimeSessionWrapper):
+    """Sync twin of RealtimeSessionWrapper."""
+
+    def update(self, **kwargs):
+        """Wrap session.update to track configuration changes."""
+        result = self._session.update(**kwargs)
+        self._track_update(kwargs)
+        return result
+
+
+class SyncRealtimeConversationWrapper(RealtimeConversationWrapper):
+    """Sync twin of RealtimeConversationWrapper."""
+
+    @property
+    def item(self):
+        """Return wrapped item accessor."""
+        return SyncRealtimeConversationItemWrapper(self._conversation.item, self._state)
+
+
+class SyncRealtimeConversationItemWrapper(RealtimeConversationItemWrapper):
+    """Sync twin of RealtimeConversationItemWrapper."""
+
+    def create(self, **kwargs):
+        """Wrap item.create to track user input."""
+        result = self._item.create(**kwargs)
+        self._track_input(kwargs)
+        return result
+
+
+class SyncRealtimeResponseWrapper(RealtimeResponseWrapper):
+    """Sync twin of RealtimeResponseWrapper."""
+
+    def create(self, **kwargs):
+        """Wrap response.create to start a response span."""
+        # Start the response span before making the call
+        self._processor.start_response_span(end_existing=True, set_input=True)
+
+        return self._response.create(**kwargs)
+
+    def cancel(self, **kwargs):
+        """Wrap response.cancel to handle span cleanup."""
+        result = self._response.cancel(**kwargs)
+        self._end_cancelled_response()
         return result
 
 
@@ -626,12 +746,8 @@ class RealtimeConnectionManagerWrapper:
         self._state = None
         self._connection = None
 
-    async def __aenter__(self):
-        """Enter the connection manager and start session span."""
-        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
-            return await self._connection_manager.__aenter__()
-
-        # Start the session span
+    def _start_session(self):
+        """Start the session span."""
         self._state = RealtimeSessionState(self._tracer, self._model)
         parent_context = context_api.get_current()
 
@@ -663,6 +779,29 @@ class RealtimeConnectionManagerWrapper:
                 GenAiOperationNameValues.CHAT.value,
             )
 
+    def _end_session(self, exc_type, exc_val):
+        """End the session span, recording the error if there is one."""
+        # Handle any errors
+        if exc_type is not None and self._state.session_span:
+            if self._state.session_span.is_recording():
+                self._state.session_span.set_status(
+                    Status(StatusCode.ERROR, str(exc_val))
+                )
+                self._state.session_span.record_exception(exc_val)
+        elif self._state.session_span and self._state.session_span.is_recording():
+            self._state.session_span.set_status(Status(StatusCode.OK))
+
+        # End the session span
+        if self._state.session_span:
+            self._state.session_span.end()
+
+    async def __aenter__(self):
+        """Enter the connection manager and start session span."""
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            return await self._connection_manager.__aenter__()
+
+        self._start_session()
+
         # Enter the underlying connection manager
         connection = await self._connection_manager.__aenter__()
 
@@ -670,30 +809,53 @@ class RealtimeConnectionManagerWrapper:
         self._connection = RealtimeConnectionWrapper(connection, self._state)
         return self._connection
 
+    # The SDK documents connect(...).enter() for use without a context manager
+    enter = __aenter__
+
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         """Exit the connection manager and end session span."""
         if self._state is None:
             return await self._connection_manager.__aexit__(exc_type, exc_val, exc_tb)
 
         try:
-            # Handle any errors
-            if exc_type is not None and self._state.session_span:
-                if self._state.session_span.is_recording():
-                    self._state.session_span.set_status(
-                        Status(StatusCode.ERROR, str(exc_val))
-                    )
-                    self._state.session_span.record_exception(exc_val)
-            elif self._state.session_span and self._state.session_span.is_recording():
-                self._state.session_span.set_status(Status(StatusCode.OK))
-
-            # End the session span
-            if self._state.session_span:
-                self._state.session_span.end()
-
+            self._end_session(exc_type, exc_val)
         finally:
             # Exit the underlying connection manager
             # Don't return the result - let any exception propagate naturally
             await self._connection_manager.__aexit__(exc_type, exc_val, exc_tb)
+
+
+class SyncRealtimeConnectionManagerWrapper(RealtimeConnectionManagerWrapper):
+    """Sync twin of RealtimeConnectionManagerWrapper."""
+
+    def __enter__(self):
+        """Enter the connection manager and start session span."""
+        if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+            return self._connection_manager.__enter__()
+
+        self._start_session()
+
+        try:
+            connection = self._connection_manager.__enter__()
+        except Exception as e:
+            # __exit__ is not called when __enter__ raises
+            self._end_session(type(e), e)
+            raise
+
+        self._connection = SyncRealtimeConnectionWrapper(connection, self._state)
+        return self._connection
+
+    enter = __enter__
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Exit the connection manager and end session span."""
+        if self._state is None:
+            return self._connection_manager.__exit__(exc_type, exc_val, exc_tb)
+
+        try:
+            self._end_session(exc_type, exc_val)
+        finally:
+            self._connection_manager.__exit__(exc_type, exc_val, exc_tb)
 
 
 @_with_tracer_wrapper
@@ -709,3 +871,14 @@ def realtime_connect_wrapper(tracer: Tracer, wrapped, instance, args, kwargs):
     model = kwargs.get("model", "gpt-4o-realtime-preview")
     connection_manager = wrapped(*args, **kwargs)
     return RealtimeConnectionManagerWrapper(connection_manager, tracer, model)
+
+
+@_with_tracer_wrapper
+def sync_realtime_connect_wrapper(tracer: Tracer, wrapped, instance, args, kwargs):
+    """Sync twin of realtime_connect_wrapper."""
+    if context_api.get_value(_SUPPRESS_INSTRUMENTATION_KEY):
+        return wrapped(*args, **kwargs)
+
+    model = kwargs.get("model", "gpt-4o-realtime-preview")
+    connection_manager = wrapped(*args, **kwargs)
+    return SyncRealtimeConnectionManagerWrapper(connection_manager, tracer, model)

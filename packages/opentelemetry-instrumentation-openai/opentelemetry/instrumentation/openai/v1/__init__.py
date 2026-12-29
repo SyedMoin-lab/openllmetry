@@ -35,6 +35,7 @@ from opentelemetry.instrumentation.openai.v1.responses_wrappers import (
 )
 from opentelemetry.instrumentation.openai.v1.realtime_wrappers import (
     realtime_connect_wrapper,
+    sync_realtime_connect_wrapper,
 )
 
 from opentelemetry.instrumentation.openai.version import __version__
@@ -346,7 +347,7 @@ class OpenAIV1Instrumentor(BaseInstrumentor):
         self._try_wrap(
             "openai.resources.beta.realtime.realtime",
             "Realtime.connect",
-            realtime_connect_wrapper(tracer),
+            sync_realtime_connect_wrapper(tracer),
         )
         self._try_wrap(
             "openai.resources.beta.realtime.realtime",
