@@ -4,7 +4,6 @@ Guardrails class for running guarded operations.
 import asyncio
 import httpx
 import inspect
-import json
 import time
 from typing import Any, Callable, Awaitable, Dict, Type, cast, Optional
 
@@ -27,6 +26,7 @@ from .span_attributes import (
     GEN_AI_GUARDRAIL_INPUT,
     GEN_AI_GUARDRAIL_ERROR_TYPE,
     GEN_AI_GUARDRAIL_ERROR_MESSAGE,
+    set_content_attribute,
 )
 from .on_failure import OnFailureInput, resolve_on_failure
 from .default_mapper import default_input_mapper
@@ -398,10 +398,7 @@ class Guardrails:
             span.set_attribute(GEN_AI_GUARDRAIL_NAME, guard_name)
 
             # Capture guard input
-            try:
-                span.set_attribute(GEN_AI_GUARDRAIL_INPUT, json.dumps(guard_input))
-            except (TypeError, ValueError):
-                span.set_attribute(GEN_AI_GUARDRAIL_INPUT, str(guard_input))
+            set_content_attribute(span, GEN_AI_GUARDRAIL_INPUT, guard_input)
 
             try:
                 result = guard(guard_input)
